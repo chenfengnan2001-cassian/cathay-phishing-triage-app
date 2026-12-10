@@ -1,0 +1,5 @@
+streamlit>=1.36
+torch>=2.2
+transformers>=4.44
+sentencepiece>=0.2.0
+pandas>=2.0
