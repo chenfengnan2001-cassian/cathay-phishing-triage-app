@@ -2,9 +2,10 @@
 
 Two Hugging Face pipelines feed one analyst-facing Streamlit app:
 
-1. Email triage : fine-tuned transformer classifier (phishing vs benign).
-2. Topic router : zero-shot NLI pipeline (no fine-tuning) that routes an
-                  already-flagged email to the right analyst queue
+1. Email triage : pipeline("text-classification") on the fine-tuned
+                  phishing-vs-benign transformer.
+2. Topic router : pipeline("zero-shot-classification"), no fine-tuning, that
+                  routes an already-flagged email to the right analyst queue
                   (account login / payment request / other).
 
 The app is a triage aid: it ranks emails for human review and never
@@ -13,12 +14,7 @@ blocks or deletes anything automatically.
 
 import pandas as pd
 import streamlit as st
-import torch
-from transformers import (
-    AutoModelForSequenceClassification,
-    AutoTokenizer,
-    pipeline,
-)
+from transformers import pipeline
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -65,12 +61,16 @@ ACTIONS = {
 
 
 @st.cache_resource(show_spinner="Loading email triage model ...")
-def load_email_model():
-    """Fine-tuned classifier plus tokenizer, shared across sessions."""
-    tokenizer = AutoTokenizer.from_pretrained(FINETUNED_MODEL_ID)
-    model = AutoModelForSequenceClassification.from_pretrained(FINETUNED_MODEL_ID)
-    model.eval()
-    return tokenizer, model
+def load_email_pipeline():
+    """Fine-tuned classifier served through a Hugging Face text-classification pipeline."""
+    return pipeline(
+        "text-classification",
+        model=FINETUNED_MODEL_ID,
+        tokenizer=FINETUNED_MODEL_ID,
+        device=-1,
+        top_k=None,
+        function_to_apply="softmax",
+    )
 
 
 @st.cache_resource(show_spinner="Loading topic routing model ...")
@@ -88,15 +88,23 @@ def validate_input(text: str) -> str | None:
     return None
 
 
+def phishing_label(classifier) -> str:
+    """Return the output label that carries the phishing score."""
+    id2label = classifier.model.config.id2label or {}
+    for name in id2label.values():
+        if "phish" in str(name).lower():
+            return str(name)
+    return str(id2label.get(1, id2label.get("1", "LABEL_1")))
+
+
 def triage_email(text: str) -> tuple[int, float]:
     """Return (predicted label, phishing probability) for one email."""
-    tokenizer, model = load_email_model()
-    encoded = tokenizer(
-        text, truncation=True, max_length=EMAIL_MAX_LENGTH, return_tensors="pt"
+    classifier = load_email_pipeline()
+    outputs = classifier(
+        text, truncation=True, max_length=EMAIL_MAX_LENGTH, top_k=None
     )
-    with torch.no_grad():
-        probabilities = torch.softmax(model(**encoded).logits, dim=-1)[0]
-    phishing_probability = float(probabilities[1])
+    scores = {item["label"]: float(item["score"]) for item in outputs}
+    phishing_probability = scores[phishing_label(classifier)]
     label = int(phishing_probability >= PHISHING_THRESHOLD)
     return label, phishing_probability
 
@@ -165,11 +173,11 @@ def main() -> None:
     with st.sidebar:
         st.header("About this app")
         st.markdown(
-            "- **Email triage**: transformer classifier fine-tuned on a "
-            "public phishing email corpus.\n"
-            "- **Topic routing**: zero-shot model that sends an already-flagged "
-            "email to the login, payment or other analyst queue without "
-            "retraining.\n"
+            "- **Email triage**: Hugging Face `pipeline(\"text-classification\")` "
+            "on a transformer fine-tuned with a public phishing email corpus.\n"
+            "- **Topic routing**: Hugging Face `pipeline(\"zero-shot-classification\")` "
+            "that sends an already-flagged email to the login, payment or other "
+            "analyst queue without retraining.\n"
             "- All processing runs in English, matching the company context "
             "and the test data."
         )
